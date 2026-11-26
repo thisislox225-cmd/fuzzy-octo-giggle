@@ -22,6 +22,11 @@ jobs:
     name: Export Quest APK
     runs-on: ubuntu-22.04
 
+    env:
+      ANDROID_HOME: /usr/local/lib/android/sdk
+      ANDROID_SDK_ROOT: /usr/local/lib/android/sdk
+      XDG_CONFIG_HOME: ${{ runner.temp }}/godot-config
+
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -34,6 +39,7 @@ jobs:
           include-templates: true
 
       - name: Set up Java 17
+        id: java
         uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -48,16 +54,20 @@ jobs:
 
       - name: Install Android build tools
         run: |
-          sdkmanager --install \
+          sdkmanager --sdk_root="$ANDROID_HOME" --install \
             "platform-tools" \
             "platforms;android-34" \
-            "build-tools;34.0.0"
+            "build-tools;34.0.0" \
+            "cmdline-tools;latest" \
+            "ndk;23.2.8568313" \
+            "cmake;3.10.2.4988404"
 
-      - name: Prepare project folders
+      - name: Prepare Godot settings
         run: |
+          mkdir -p "$XDG_CONFIG_HOME/godot"
           mkdir -p .godot/editor
           chmod -R u+rwX .
-      
+
       - name: Create Android export preset
         run: |
           cat > export_presets.cfg <<'EOF'
@@ -83,9 +93,6 @@ jobs:
           custom_template/debug=""
           custom_template/release=""
           gradle_build/use_gradle_build=false
-          gradle_build/gradle_build_directory=""
-          gradle_build/android_source_template=""
-          gradle_build/compress_native_libraries=false
           architectures/armeabi-v7a=false
           architectures/arm64-v8a=true
           architectures/x86=false
@@ -96,19 +103,20 @@ jobs:
           package/name="Canopy Tag"
           package/signed=true
           screen/immersive_mode=true
-          screen/support_small=true
-          screen/support_normal=true
-          screen/support_large=true
-          screen/support_xlarge=true
-          user_data_backup/allow=false
           permissions/internet=true
           EOF
 
       - name: Import project assets
-        run: godot --headless --editor --path . --quit
+        env:
+          JAVA_HOME: ${{ steps.java.outputs.path }}
+        run: |
+          godot --headless --editor --path . --quit
 
       - name: Export Quest APK
-        run: godot --headless --path . --export-release "Android" CanopyTag-Quest.apk
+        env:
+          JAVA_HOME: ${{ steps.java.outputs.path }}
+        run: |
+          godot --headless --path . --export-release "Android" CanopyTag-Quest.apk
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
