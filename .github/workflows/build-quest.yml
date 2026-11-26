@@ -1,4 +1,3 @@
-
 name: Build Canopy Tag for Meta Quest
 
 on:
@@ -9,9 +8,11 @@ on:
     paths:
       - "**.gd"
       - "**.tscn"
+      - "**.tres"
+      - "**.gdshader"
       - "**.godot"
       - "assets/**"
-      - "export_presets.cfg"
+      - "addons/**"
       - ".github/workflows/build-quest.yml"
 
 permissions:
@@ -25,11 +26,31 @@ jobs:
     env:
       ANDROID_HOME: /usr/local/lib/android/sdk
       ANDROID_SDK_ROOT: /usr/local/lib/android/sdk
-      XDG_CONFIG_HOME: ${{ runner.temp }}/godot-config
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          lfs: true
+
+      # The runner context is only usable inside steps, not in job-level env
+      - name: Set Godot config directory
+        run: echo "XDG_CONFIG_HOME=$RUNNER_TEMP/godot-config" >> "$GITHUB_ENV"
+
+      - name: Check project requirements
+        run: |
+          fail=0
+          if [ ! -d addons/godotopenxrvendors ]; then
+            echo "::error::Missing addons/godotopenxrvendors (use version 3.1.2 for Godot 4.3)"
+            fail=1
+          fi
+          for setting in 'openxr/enabled=true' 'shaders/enabled=true' 'textures/vram_compression/import_etc2_astc=true'; do
+            if ! grep -q "^$setting" project.godot; then
+              echo "::error::project.godot is missing: $setting"
+              fail=1
+            fi
+          done
+          exit $fail
 
       - name: Install Godot 4.3
         uses: chickensoft-games/setup-godot@v2
@@ -39,17 +60,14 @@ jobs:
           include-templates: true
 
       - name: Set up Java 17
-        id: java
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: "17"
 
       - name: Set up Android SDK
-        uses: android-actions/setup-android@v4
+        uses: android-actions/setup-android@v3
         with:
-          accept-android-sdk-licenses: true
-          log-accepted-android-sdk-licenses: false
           packages: platform-tools
 
       - name: Install Android build tools
@@ -62,11 +80,27 @@ jobs:
             "ndk;23.2.8568313" \
             "cmake;3.10.2.4988404"
 
-      - name: Prepare Godot settings
+      # Godot reads SDK, Java and keystore locations from editor settings
+      - name: Configure Godot editor settings
         run: |
           mkdir -p "$XDG_CONFIG_HOME/godot"
-          mkdir -p .godot/editor
-          chmod -R u+rwX .
+          keytool -genkeypair -v \
+            -keystore "$RUNNER_TEMP/debug.keystore" \
+            -alias androiddebugkey \
+            -storepass android -keypass android \
+            -keyalg RSA -keysize 2048 -validity 10000 \
+            -dname "CN=Android Debug,O=Android,C=US"
+
+          cat > "$XDG_CONFIG_HOME/godot/editor_settings-4.3.tres" <<EOF
+          [gd_resource type="EditorSettings" format=3]
+
+          [resource]
+          export/android/android_sdk_path = "$ANDROID_HOME"
+          export/android/java_sdk_path = "$JAVA_HOME"
+          export/android/debug_keystore = "$RUNNER_TEMP/debug.keystore"
+          export/android/debug_keystore_user = "androiddebugkey"
+          export/android/debug_keystore_pass = "android"
+          EOF
 
       - name: Create Android export preset
         run: |
@@ -86,13 +120,13 @@ jobs:
           encryption_exclude_filters=""
           encrypt_pck=false
           encrypt_directory=false
-          encryption_key=""
 
           [preset.0.options]
 
           custom_template/debug=""
           custom_template/release=""
-          gradle_build/use_gradle_build=false
+          gradle_build/use_gradle_build=true
+          gradle_build/export_format=0
           architectures/armeabi-v7a=false
           architectures/arm64-v8a=true
           architectures/x86=false
@@ -104,17 +138,19 @@ jobs:
           package/signed=true
           screen/immersive_mode=true
           permissions/internet=true
+          xr_features/xr_mode=1
+          xr_features/enable_meta_plugin=true
           EOF
 
       - name: Import project assets
-        env:
-          JAVA_HOME: ${{ steps.java.outputs.path }}
-        run: godot --headless --editor --path . --quit
+        run: godot --headless --path . --import
 
       - name: Export Quest APK
-        env:
-          JAVA_HOME: ${{ steps.java.outputs.path }}
-        run: godot --headless --path . --export-release "Android" CanopyTag-Quest.apk
+        run: |
+          godot --headless --verbose --path . \
+            --install-android-build-template \
+            --export-debug "Android" CanopyTag-Quest.apk
+          test -s CanopyTag-Quest.apk
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
