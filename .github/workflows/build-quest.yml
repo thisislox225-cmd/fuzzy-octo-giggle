@@ -6,13 +6,7 @@ on:
     branches:
       - main
     paths:
-      - "**.gd"
-      - "**.tscn"
-      - "**.tres"
-      - "**.gdshader"
-      - "**.godot"
-      - "assets/**"
-      - "addons/**"
+      - "CanopyTag-fixed.zip"
       - ".github/workflows/build-quest.yml"
 
 permissions:
@@ -30,27 +24,34 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
-        with:
-          lfs: true
 
       # The runner context is only usable inside steps, not in job-level env
       - name: Set Godot config directory
         run: echo "XDG_CONFIG_HOME=$RUNNER_TEMP/godot-config" >> "$GITHUB_ENV"
 
-      - name: Check project requirements
+      - name: Unpack project
         run: |
-          fail=0
-          if [ ! -d addons/godotopenxrvendors ]; then
-            echo "::error::Missing addons/godotopenxrvendors (use version 3.1.2 for Godot 4.3)"
-            fail=1
-          fi
-          for setting in 'openxr/enabled=true' 'shaders/enabled=true' 'textures/vram_compression/import_etc2_astc=true'; do
-            if ! grep -q "^$setting" project.godot; then
-              echo "::error::project.godot is missing: $setting"
-              fail=1
-            fi
+          unzip -o CanopyTag-fixed.zip -d "$RUNNER_TEMP/unpacked"
+          cp -a "$RUNNER_TEMP/unpacked/CanopyTag/." .
+          zstd -d -f assets/maps/canopy_map.glb.zst -o assets/maps/canopy_map.glb
+
+      - name: Download Meta OpenXR plugin
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download 3.1.2-stable --repo GodotVR/godot_openxr_vendors \
+            --pattern '*.zip' --dir "$RUNNER_TEMP/vendors"
+          for z in "$RUNNER_TEMP"/vendors/*.zip; do
+            unzip -o -q "$z" -d "$RUNNER_TEMP/vendors/out"
           done
-          exit $fail
+          plugin=$(find "$RUNNER_TEMP/vendors/out" -type d -path '*addons/godotopenxrvendors' -print -quit)
+          if [ -z "$plugin" ]; then
+            echo "::error::Plugin folder not found in the downloaded release"
+            find "$RUNNER_TEMP/vendors" -maxdepth 4
+            exit 1
+          fi
+          mkdir -p addons
+          cp -a "$plugin" addons/
 
       - name: Install Godot 4.3
         uses: chickensoft-games/setup-godot@v2
@@ -100,46 +101,6 @@ jobs:
           export/android/debug_keystore = "$RUNNER_TEMP/debug.keystore"
           export/android/debug_keystore_user = "androiddebugkey"
           export/android/debug_keystore_pass = "android"
-          EOF
-
-      - name: Create Android export preset
-        run: |
-          cat > export_presets.cfg <<'EOF'
-          [preset.0]
-
-          name="Android"
-          platform="Android"
-          runnable=true
-          dedicated_server=false
-          custom_features=""
-          export_filter="all_resources"
-          include_filter=""
-          exclude_filter=""
-          export_path="CanopyTag-Quest.apk"
-          encryption_include_filters=""
-          encryption_exclude_filters=""
-          encrypt_pck=false
-          encrypt_directory=false
-
-          [preset.0.options]
-
-          custom_template/debug=""
-          custom_template/release=""
-          gradle_build/use_gradle_build=true
-          gradle_build/export_format=0
-          architectures/armeabi-v7a=false
-          architectures/arm64-v8a=true
-          architectures/x86=false
-          architectures/x86_64=false
-          version/code=1
-          version/name="1.0"
-          package/unique_name="org.godotengine.canopytag"
-          package/name="Canopy Tag"
-          package/signed=true
-          screen/immersive_mode=true
-          permissions/internet=true
-          xr_features/xr_mode=1
-          xr_features/enable_meta_plugin=true
           EOF
 
       - name: Import project assets
