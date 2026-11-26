@@ -20,6 +20,7 @@ jobs:
   export-android:
     name: Export Quest APK
     runs-on: ubuntu-22.04
+
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -56,4 +57,3 @@ jobs:
           path: CanopyTag-Quest.apk
           if-no-files-found: error
           retention-days: 14
-
