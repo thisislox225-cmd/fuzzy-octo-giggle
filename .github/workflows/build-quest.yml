@@ -85,12 +85,11 @@ jobs:
       - name: Configure Godot editor settings
         run: |
           mkdir -p "$XDG_CONFIG_HOME/godot"
-          keytool -genkeypair -v \
-            -keystore "$RUNNER_TEMP/debug.keystore" \
-            -alias androiddebugkey \
-            -storepass android -keypass android \
-            -keyalg RSA -keysize 2048 -validity 10000 \
-            -dname "CN=Android Debug,O=Android,C=US"
+          # The same key every build, so updates install over the old app and keep saves
+          cp signing/debug.keystore "$RUNNER_TEMP/debug.keystore"
+          keytool -list -keystore "$RUNNER_TEMP/debug.keystore" -storepass android -alias androiddebugkey
+          # A rising version number marks each build as newer
+          sed -i "s|^version/code=.*|version/code=$GITHUB_RUN_NUMBER|" export_presets.cfg
 
           cat > "$XDG_CONFIG_HOME/godot/editor_settings-4.3.tres" <<EOF
           [gd_resource type="EditorSettings" format=3]
