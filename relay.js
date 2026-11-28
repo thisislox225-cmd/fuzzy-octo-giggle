@@ -1,5 +1,6 @@
 // Canopy Tag relay: passes messages between headsets that share a room code.
-// It logs no names. Bans are kept in memory only, so a restart clears them.
+// Names are logged only when someone is reported.
+// Bans are kept in memory only, so a restart clears them.
 const http = require('http');
 const { WebSocketServer } = require('ws');
 
@@ -103,6 +104,16 @@ function ban(socket, room, targetId) {
   send(socket, { t: 'didban', target: targetId });
 }
 
+// Writes a report to the server log, where only the server's owner can read it.
+function report(socket, room, targetId) {
+  const target = room.get(targetId);
+  if (!target || target === socket || socket.reported.has(targetId) || socket.reported.size >= 10) return;
+  socket.reported.add(targetId);
+  const who = (s) => JSON.stringify(s.name || 'Monkey') + ' (PlayFab ' + (s.playfabId || 'unknown') + ')';
+  console.log('REPORT room ' + socket.room + ': ' + who(target) + ' reported by ' + who(socket));
+  send(socket, { t: 'reported', target: targetId });
+}
+
 function join(socket, code) {
   code = String(code || '').toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 8);
   if (!code) return;
@@ -123,6 +134,7 @@ function join(socket, code) {
 
 wss.on('connection', (socket) => {
   socket.room = null;
+  socket.reported = new Set();
   socket.last = Date.now();
   socket.count = 0;
   socket.on('message', (data, isBinary) => {
@@ -148,8 +160,13 @@ wss.on('connection', (socket) => {
       ban(socket, room, message.target);
       return;
     }
+    if (message.t === 'report') {
+      report(socket, room, message.target);
+      return;
+    }
     message.id = socket.id; // nobody can pretend to be someone else
     if (message.t === 's') {
+      if (typeof message.n === 'string') socket.name = message.n.slice(0, 12);
       for (const [id, other] of room) if (id !== socket.id) send(other, message);
     } else if (message.t === 'g' && hostOf(room) === socket.id) {
       for (const [id, other] of room) if (id !== socket.id) send(other, message);
