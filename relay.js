@@ -1,5 +1,5 @@
 // Canopy Tag relay: passes messages between headsets that share a room code.
-// It stores nothing and logs no names.
+// It logs no names. Bans are kept in memory only, so a restart clears them.
 const http = require('http');
 const { WebSocketServer } = require('ws');
 
@@ -10,7 +10,14 @@ const MAX_BYTES = 2048;
 const MAX_PER_SECOND = 60;
 const SILENCE_MS = 15000; // a headset that stops talking (asleep) is dropped
 
+// Who may ban: players whose PlayFab Read Only Data lists one of these.
+// Only the title owner can edit that data, so a changed game cannot fake it.
+const PLAYFAB_URL = process.env.PLAYFAB_URL || 'https://B7493.playfabapi.com';
+const MOD_ITEMS = ['admin_badge', 'mod_stick'];
+const BAN_MS = 24 * 60 * 60 * 1000;
+
 const rooms = new Map(); // code -> Map(id -> socket)
+const bans = new Map(); // 'd:install' or 'p:playfabId' -> when it ends
 let nextId = 1;
 
 const server = http.createServer((req, res) => {
@@ -45,6 +52,57 @@ function leave(socket) {
   }
 }
 
+const keysOf = (socket) => [
+  socket.device && 'd:' + socket.device,
+  socket.playfabId && 'p:' + socket.playfabId,
+].filter(Boolean);
+
+const isBanned = (socket) => keysOf(socket).some((key) => bans.get(key) > Date.now());
+
+function kick(socket) {
+  send(socket, { t: 'banned' });
+  leave(socket);
+  setTimeout(() => socket.close(), 1000); // time for the message to arrive
+}
+
+async function playfab(path, ticket, body) {
+  const response = await fetch(PLAYFAB_URL + path, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-Authorization': ticket },
+    body: JSON.stringify(body),
+    signal: AbortSignal.timeout(10000),
+  });
+  if (!response.ok) throw new Error('PlayFab ' + response.status);
+  return (await response.json()).data;
+}
+
+// Asks PlayFab who this is. The ticket is used once and never kept or logged.
+async function auth(socket, ticket) {
+  if (socket.authTried || typeof ticket !== 'string' || !/^[\x21-\x7e]{10,1500}$/.test(ticket)) return;
+  socket.authTried = true;
+  try {
+    const account = await playfab('/Client/GetAccountInfo', ticket, {});
+    socket.playfabId = String(account.AccountInfo.PlayFabId);
+    if (isBanned(socket)) return kick(socket);
+    const data = await playfab('/Client/GetUserReadOnlyData', ticket, { Keys: ['OwnedCosmetics'] });
+    const owned = String(data.Data?.OwnedCosmetics?.Value || '').split(',').map((item) => item.trim());
+    socket.mod = MOD_ITEMS.some((item) => owned.includes(item));
+    if (socket.mod) send(socket, { t: 'mod' });
+  } catch (error) {
+    console.log('PlayFab check failed: ' + error.message);
+  }
+}
+
+function ban(socket, room, targetId) {
+  const target = room.get(targetId);
+  // Moderators only, and moderators cannot ban each other.
+  if (!socket.mod || !target || target === socket || target.mod) return;
+  for (const key of keysOf(target)) bans.set(key, Date.now() + BAN_MS);
+  console.log('A player was banned');
+  kick(target);
+  send(socket, { t: 'didban', target: targetId });
+}
+
 function join(socket, code) {
   code = String(code || '').toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 8);
   if (!code) return;
@@ -74,11 +132,22 @@ wss.on('connection', (socket) => {
     try { message = JSON.parse(data.toString()); } catch { return; }
     if (!message || typeof message !== 'object') return;
     if (message.t === 'join') {
-      if (!socket.room) join(socket, message.room);
+      if (socket.room) return;
+      if (typeof message.d === 'string' && /^[a-f0-9]{64}$/.test(message.d)) socket.device = message.d;
+      if (isBanned(socket)) return kick(socket);
+      join(socket, message.room);
       return;
     }
     const room = rooms.get(socket.room);
     if (!room) return;
+    if (message.t === 'auth') {
+      auth(socket, message.ticket);
+      return;
+    }
+    if (message.t === 'ban') {
+      ban(socket, room, message.target);
+      return;
+    }
     message.id = socket.id; // nobody can pretend to be someone else
     if (message.t === 's') {
       for (const [id, other] of room) if (id !== socket.id) send(other, message);
