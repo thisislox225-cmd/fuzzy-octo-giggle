@@ -7,6 +7,7 @@ on:
       - main
     paths:
       - "CanopyTag-fixed.zip"
+      - "server.txt"
       - ".github/workflows/build-quest.yml"
 
 permissions:
@@ -34,6 +35,18 @@ jobs:
           unzip -o CanopyTag-fixed.zip -d "$RUNNER_TEMP/unpacked"
           cp -a "$RUNNER_TEMP/unpacked/CanopyTag/." .
           zstd -d -f assets/maps/canopy_map.glb.zst -o assets/maps/canopy_map.glb
+
+      # server.txt (in the repo, next to this zip) holds your multiplayer server link
+      - name: Add the multiplayer server address
+        run: |
+          url=""
+          if [ -f server.txt ]; then url=$(head -n 1 server.txt | tr -d '[:space:]'); fi
+          if echo "$url" | grep -Eq '^((https|wss)://)?[A-Za-z0-9.-]+\.[A-Za-z]{2,}/?$'; then
+            sed -i "s|^config/name=.*|&\nconfig/server_url=\"$url\"|" project.godot
+            echo "Multiplayer server: $url"
+          else
+            echo "::warning::No valid server.txt, so this build cannot play with others"
+          fi
 
       - name: Download Meta OpenXR plugin
         env:
