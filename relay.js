@@ -15,6 +15,7 @@ const SILENCE_MS = 15000; // a headset that stops talking (asleep) is dropped
 // Only the title owner can edit that data, so a changed game cannot fake it.
 const PLAYFAB_URL = process.env.PLAYFAB_URL || 'https://B7493.playfabapi.com';
 const MOD_ITEMS = ['admin_badge', 'mod_stick'];
+const OWNER_ITEMS = ['owner_gun']; // only the owner's account has this
 const BAN_MS = 24 * 60 * 60 * 1000;
 
 const rooms = new Map(); // code -> Map(id -> socket)
@@ -89,6 +90,8 @@ async function auth(socket, ticket) {
     const owned = String(data.Data?.OwnedCosmetics?.Value || '').split(',').map((item) => item.trim());
     socket.mod = MOD_ITEMS.some((item) => owned.includes(item));
     if (socket.mod) send(socket, { t: 'mod' });
+    socket.owner = OWNER_ITEMS.some((item) => owned.includes(item));
+    if (socket.owner) send(socket, { t: 'owner' });
   } catch (error) {
     console.log('PlayFab check failed: ' + error.message);
   }
@@ -158,6 +161,15 @@ wss.on('connection', (socket) => {
     }
     if (message.t === 'ban') {
       ban(socket, room, message.target);
+      return;
+    }
+    if (message.t === 'shoot') {
+      const target = room.get(message.target);
+      const now = Date.now();
+      if (!socket.owner || !target || target === socket || now - (socket.lastShot || 0) < 300) return;
+      socket.lastShot = now;
+      send(target, { t: 'shot', id: socket.id });
+      for (const other of room.values()) send(other, { t: 'splat', target: message.target });
       return;
     }
     if (message.t === 'report') {
