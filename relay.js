@@ -99,8 +99,10 @@ async function auth(socket, ticket) {
 
 function ban(socket, room, targetId) {
   const target = room.get(targetId);
-  // Moderators only, and moderators cannot ban each other.
-  if (!socket.mod || !target || target === socket || target.mod) return;
+  // Moderators and the owner (ban gun) only. Moderators cannot ban each other,
+  // and nobody can ban the owner.
+  if (!(socket.mod || socket.owner) || !target || target === socket || target.owner) return;
+  if (target.mod && !socket.owner) return;
   for (const key of keysOf(target)) bans.set(key, Date.now() + BAN_MS);
   console.log('A player was banned');
   kick(target);
