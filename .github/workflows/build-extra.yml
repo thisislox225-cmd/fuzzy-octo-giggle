@@ -1,0 +1,267 @@
+name: Build Canopy Tag for Windows and phone
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+    paths:
+      - "CanopyTag-fixed.zip"
+      - "server.txt"
+      - ".github/workflows/build-extra.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  export-phone:
+    name: Export phone APK
+    runs-on: ubuntu-22.04
+
+    env:
+      ANDROID_HOME: /usr/local/lib/android/sdk
+      ANDROID_SDK_ROOT: /usr/local/lib/android/sdk
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      # The runner context is only usable inside steps, not in job-level env
+      - name: Set Godot config directory
+        run: echo "XDG_CONFIG_HOME=$RUNNER_TEMP/godot-config" >> "$GITHUB_ENV"
+
+      - name: Unpack project
+        run: |
+          unzip -o CanopyTag-fixed.zip -d "$RUNNER_TEMP/unpacked"
+          cp -a "$RUNNER_TEMP/unpacked/CanopyTag/." .
+          zstd -d -f assets/maps/canopy_map.glb.zst -o assets/maps/canopy_map.glb
+
+      # server.txt (in the repo, next to this zip) holds your multiplayer server link
+      - name: Add the multiplayer server address
+        run: |
+          url=""
+          if [ -f server.txt ]; then url=$(head -n 1 server.txt | tr -d '[:space:]'); fi
+          if echo "$url" | grep -Eq '^((https|wss)://)?[A-Za-z0-9.-]+\.[A-Za-z]{2,}/?$'; then
+            sed -i "s|^config/name=.*|&\nconfig/server_url=\"$url\"|" project.godot
+            echo "Multiplayer server: $url"
+          else
+            echo "::warning::No valid server.txt, so this build cannot play with others"
+          fi
+
+      - name: Download Meta OpenXR plugin
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download 3.1.2-stable --repo GodotVR/godot_openxr_vendors \
+            --pattern '*.zip' --dir "$RUNNER_TEMP/vendors"
+          for z in "$RUNNER_TEMP"/vendors/*.zip; do
+            unzip -o -q "$z" -d "$RUNNER_TEMP/vendors/out"
+          done
+          plugin=$(find "$RUNNER_TEMP/vendors/out" -type d -path '*addons/godotopenxrvendors' -print -quit)
+          if [ -z "$plugin" ]; then
+            echo "::error::Plugin folder not found in the downloaded release"
+            find "$RUNNER_TEMP/vendors" -maxdepth 4
+            exit 1
+          fi
+          mkdir -p addons
+          cp -a "$plugin" addons/
+
+      - name: Install Godot 4.3
+        uses: chickensoft-games/setup-godot@v2
+        with:
+          version: 4.3.0
+          use-dotnet: false
+          include-templates: true
+
+      - name: Set up Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools
+
+      - name: Install Android build tools
+        run: |
+          sdkmanager --sdk_root="$ANDROID_HOME" --install \
+            "platform-tools" \
+            "platforms;android-34" \
+            "build-tools;34.0.0" \
+            "cmdline-tools;latest" \
+            "ndk;23.2.8568313" \
+            "cmake;3.10.2.4988404"
+
+      # Godot reads SDK, Java and keystore locations from editor settings
+      - name: Configure Godot editor settings
+        run: |
+          mkdir -p "$XDG_CONFIG_HOME/godot"
+          # The same key every build, so updates install over the old app and keep saves
+          base64 -d > "$RUNNER_TEMP/debug.keystore" <<'KEY'
+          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
+          CAA=
+          KEY
+          if ! grep -q "go_to_tutorial" scripts/game.gd; then
+            echo "::warning::CanopyTag-fixed.zip is an older version without the tutorial spawn"
+          fi
+          keytool -list -keystore "$RUNNER_TEMP/debug.keystore" -storepass android -alias androiddebugkey
+          # A rising version number marks each build as newer
+          sed -i "s|^version/code=.*|version/code=$GITHUB_RUN_NUMBER|" export_presets.cfg
+
+          cat > "$XDG_CONFIG_HOME/godot/editor_settings-4.3.tres" <<EOF
+          [gd_resource type="EditorSettings" format=3]
+
+          [resource]
+          export/android/android_sdk_path = "$ANDROID_HOME"
+          export/android/java_sdk_path = "$JAVA_HOME"
+          export/android/debug_keystore = "$RUNNER_TEMP/debug.keystore"
+          export/android/debug_keystore_user = "androiddebugkey"
+          export/android/debug_keystore_pass = "android"
+          EOF
+
+      - name: Import project assets
+        run: godot --headless --path . --import
+
+      - name: Export phone APK
+        run: |
+          godot --headless --verbose --path . \
+            --install-android-build-template \
+            --export-debug "Android Phone" CanopyTag-Phone.apk
+          test -s CanopyTag-Phone.apk
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: CanopyTag-Phone-APK
+          path: CanopyTag-Phone.apk
+          if-no-files-found: error
+          retention-days: 14
+
+  export-windows:
+    name: Export Windows exe
+    runs-on: ubuntu-22.04
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      # The runner context is only usable inside steps, not in job-level env
+      - name: Set Godot config directory
+        run: echo "XDG_CONFIG_HOME=$RUNNER_TEMP/godot-config" >> "$GITHUB_ENV"
+
+      - name: Unpack project
+        run: |
+          unzip -o CanopyTag-fixed.zip -d "$RUNNER_TEMP/unpacked"
+          cp -a "$RUNNER_TEMP/unpacked/CanopyTag/." .
+          zstd -d -f assets/maps/canopy_map.glb.zst -o assets/maps/canopy_map.glb
+
+      # server.txt (in the repo, next to this zip) holds your multiplayer server link
+      - name: Add the multiplayer server address
+        run: |
+          url=""
+          if [ -f server.txt ]; then url=$(head -n 1 server.txt | tr -d '[:space:]'); fi
+          if echo "$url" | grep -Eq '^((https|wss)://)?[A-Za-z0-9.-]+\.[A-Za-z]{2,}/?$'; then
+            sed -i "s|^config/name=.*|&\nconfig/server_url=\"$url\"|" project.godot
+            echo "Multiplayer server: $url"
+          else
+            echo "::warning::No valid server.txt, so this build cannot play with others"
+          fi
+
+      - name: Download Meta OpenXR plugin
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download 3.1.2-stable --repo GodotVR/godot_openxr_vendors \
+            --pattern '*.zip' --dir "$RUNNER_TEMP/vendors"
+          for z in "$RUNNER_TEMP"/vendors/*.zip; do
+            unzip -o -q "$z" -d "$RUNNER_TEMP/vendors/out"
+          done
+          plugin=$(find "$RUNNER_TEMP/vendors/out" -type d -path '*addons/godotopenxrvendors' -print -quit)
+          if [ -z "$plugin" ]; then
+            echo "::error::Plugin folder not found in the downloaded release"
+            find "$RUNNER_TEMP/vendors" -maxdepth 4
+            exit 1
+          fi
+          mkdir -p addons
+          cp -a "$plugin" addons/
+
+      - name: Install Godot 4.3
+        uses: chickensoft-games/setup-godot@v2
+        with:
+          version: 4.3.0
+          use-dotnet: false
+          include-templates: true
+
+      - name: Import project assets
+        run: godot --headless --path . --import
+
+      - name: Export Windows exe
+        run: |
+          mkdir -p CanopyTag-Windows
+          godot --headless --verbose --path . --export-release "Windows Desktop" CanopyTag-Windows/CanopyTag.exe
+          test -s CanopyTag-Windows/CanopyTag.exe
+
+      - name: Upload exe artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: CanopyTag-Windows
+          path: CanopyTag-Windows/
+          if-no-files-found: error
+          retention-days: 14
